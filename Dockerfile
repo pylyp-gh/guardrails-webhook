@@ -5,7 +5,7 @@ FROM golang:1.26-alpine AS builder
 
 WORKDIR /app
 
-COPY go.mod ./
+COPY go.mod go.sum* ./
 RUN go mod download
 
 COPY . .
@@ -19,6 +19,9 @@ FROM alpine
 WORKDIR /app
 
 COPY --from=builder /app/guardrails-webhook /app/guardrails-webhook
+# Ship the default pattern catalogue. ConfigMap-mounted patterns.yaml
+# overrides this file at the same path when deployed via Helm/Flux.
+COPY patterns.yaml /app/patterns.yaml
 
 EXPOSE 8000
 

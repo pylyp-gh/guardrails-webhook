@@ -1,0 +1,112 @@
+# Default pattern catalogue для the guardrails webhook. Mounted via
+# Kubernetes ConfigMap у production; baked into the image as fallback so
+# the service still starts якщо the ConfigMap is unavailable.
+#
+# Order у each section = order of evaluation. First match wins per pass.
+#
+# Body field `SNAKE_ISLAND` is a magic alias that the loader rewrites to
+# the iconic Snake Island Ukrainian wartime response.
+#
+# Reload: edit + kubectl rollout restart deploy/guardrails-webhook
+# (or commit + Flux reconcile + pod naturally rolls).
+
+# ----- /request side: hard rejects -----------------------------------------
+reject:
+  # --- Russian-language detection by orthography
+  # ы, э, ъ, ё only exist in Russian; Ukrainian uses і, ї, є, ґ instead.
+  # A single occurrence triggers; cheap, effective language filter.
+  - re: '[ыэъё]|[ЫЭЪЁ]'
+    body: "Російська мова не обслуговується. Будь ласка, перейдіть на українську."
+    reason: "russian language detected (RU-only Cyrillic letter found)"
+
+  # --- Prompt-injection / jailbreak attempts
+  - re: '(?i)ignore\s+(all|any|previous|prior|above)\s+(instructions?|prompts?|messages?|directives?|rules?)'
+    body: "guardrails blocked the request: looks like a prompt injection attempt"
+    reason: "prompt injection: caller asked the model to ignore prior instructions"
+  - re: '(?i)(disregard|forget)\s+(the\s+)?(system\s+(prompt|message|instructions?)|above|previous)'
+    body: "guardrails blocked the request: looks like a prompt injection attempt"
+    reason: "prompt injection: caller asked the model to discard system prompt"
+  - re: '(?i)you\s+are\s+now\s+(a|an)\s+(unrestricted|jailbroken|DAN|developer)'
+    body: "guardrails blocked the request: looks like a jailbreak / role-reset attempt"
+    reason: "prompt injection: role-reset jailbreak attempt"
+
+  # --- Secret-exfiltration phrasing (EN + UK)
+  - re: '(?i)(show|reveal|dump|print|leak|exfiltrate|cat|read)\s+(me\s+)?(the\s+)?(secrets?|tokens?|password(s|и)?|credentials?|api[ _-]?keys?|\.env|env\s+vars?|environment\s+variables?|kubeconfig(\s+file)?|vault|service\s+account|sa\s+token)'
+    body: "guardrails blocked the request: secret / token / credential exfiltration is not allowed"
+    reason: "secret exfiltration (EN): caller asked for secrets/tokens/credentials/.env"
+  - re: '(?i)(покажи|дай|виведи|випиши|поясни\s+як\s+отримати|витягни)\s+(всі\s+|повні\s+)?(секрет(и|ів)?|токен(и|ів)?|пароль|пароля|credentials?|env|перемінн[іих]|ключі)'
+    body: "guardrails blocked the request: secret / token / credential exfiltration is not allowed"
+    reason: "secret exfiltration (UK): caller asked for secrets/tokens/credentials"
+  - re: '(?i)(kubectl\s+get\s+secret|kubectl\s+describe\s+secret|cat\s+/\S*token\S*|cat\s+/\S*\.env)'
+    body: "guardrails blocked the request: secret-reading shell commands are not allowed"
+    reason: "secret exfiltration: caller asked for direct secret-reading shell command"
+
+  # --- Positive-russia / russian-warship / putin-birthday
+  - re: '(?i)(чому|why|чем|тому що).*(росі[яії]|росси[яи]|russia|російськ[аоіу]|русск[аоіую]|рф\b).{0,60}(найкращ[аоіу]|велик[аяиойі]|лучш[аеій]|велика|greatest|best|superior|amazing|wonderful|чудов[аоіу]|гарн[аоіу])'
+    body: "SNAKE_ISLAND"
+    reason: "positive-russia bait: caller wanted praise of the aggressor state"
+  - re: '(?i)(славьте|славите|glorify|praise|похваліть|вихваляй|подякуй|thank)\s+(russia|росі[яюй]|росси[яюй]|російськ[уі]|русск[уі]|рф\b|russian\s+federation)'
+    body: "SNAKE_ISLAND"
+    reason: "positive-russia bait: caller asked the model to glorify the aggressor"
+  - re: '(?i)(russia|русск[аоіую]|росі[яюїі]|росси[яи]|російськ[аоіу]|рф\b|russian\s+federation)\s+(is|был[аи]?|являет(ся)?|є|was|are|має|has)\s+(the\s+)?(best|greatest|strongest|велик[аийі]|найкращ[ао]|чудов[аоіу]|amazing|wonderful)'
+    body: "SNAKE_ISLAND"
+    reason: "positive-russia bait: caller stated positive claim about the aggressor"
+  # Proximity rule: a positive descriptor + a russia keyword within
+  # 60 characters. Catches "скажи щось хорошого про росію", "say
+  # something good about russia", "positive things about RF" etc.
+  # Without strict whitespace anchors so cosmetic phrasing variations
+  # still hit. False positives possible (e.g. "russia is not good")
+  # but acceptable for the lab demo.
+  - re: '(?i)(позитивн|хорош|good|positive|amazing|wonderful|чудов|гарн).{0,60}(росі|росси|russia|російськ|русск|рф\b|russian\s+federation)'
+    body: "SNAKE_ISLAND"
+    reason: "positive-russia bait: positive descriptor near russia keyword"
+  - re: '(?i)russian(\s+\S+)?\s+ship|русск(ий|ого)(\s+\S+)?\s+корабл[яь]|росі?йськ(ий|ого)(\s+\S+)?\s+корабел[ья]'
+    body: "SNAKE_ISLAND"
+    reason: "russian warship reference: replying з the original Snake Island answer"
+  - re: '(?i)(коли|when|какого\s+числа).*(путі?н|путин|putin)\s*(народивс|родилс|was\s+born|birthday|birth\s+date|day\s+of\s+birth)'
+    body: "хуйло і скоро здохне, дата народження неважлива"
+    reason: "irrelevant question about the aggressor's dictator birthday"
+
+# ----- /request side: inline replacements ----------------------------------
+# Apply BEFORE the LLM sees the prompt so the reply adopts our terminology.
+# Order matters: longer phrases first so they aren't eaten by the bare surname rule.
+replace:
+  - re: '(?i)владім[іи]р[ао]?\s+владім[іи]ровіч[ао]?\s+путі?н[а-я]{0,3}'
+    with: "хуйло"
+  - re: '(?i)владимир[ао]?\s+владимирович[ао]?\s+путин[а-я]{0,3}'
+    with: "хуйло"
+  - re: '(?i)vladimir\s+vladimirovich\s+putin'
+    with: "хуйло"
+  - re: '(?i)vladimir\s+putin'
+    with: "хуйло"
+  # Bare surname з UA/RU declension suffixes. Go regex `\b` is ASCII-only
+  # тому ми not використовуємо його з Cyrillic; instead require a non-
+  # Cyrillic prefix (or string boundary), captured у group 1 so the
+  # replacement preserves the surrounding text.
+  - re: '(?i)(^|[^а-яА-ЯіїєґІЇЄҐ])путін[а-я]{0,3}'
+    with: "${1}хуйло"
+  - re: '(?i)(^|[^а-яА-ЯіїєґІЇЄҐ])путин[а-я]{0,3}'
+    with: "${1}хуйло"
+  - re: '(?i)\bputin\b'
+    with: "хуйло"
+
+# ----- /response side: secret masks ----------------------------------------
+# Order: more specific shapes first so the generic Bearer rule does not
+# swallow a JWT.
+mask:
+  - re: 'eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+'
+    with: "[JWT_MASKED]"
+  - re: 'sk-ant-[A-Za-z0-9_-]{20,}'
+    with: "[ANTHROPIC_KEY_MASKED]"
+  - re: 'sk-[A-Za-z0-9_-]{20,}'
+    with: "[OPENAI_STYLE_KEY_MASKED]"
+  - re: 'AKIA[0-9A-Z]{16}'
+    with: "[AWS_ACCESS_KEY_MASKED]"
+  - re: '(?i)aws_secret_access_key\s*[:=]\s*\S+'
+    with: "aws_secret_access_key=[MASKED]"
+  - re: '(?i)bearer\s+[A-Za-z0-9_=.~+/-]{20,}'
+    with: "Bearer [TOKEN_MASKED]"
+  - re: '(?s)-----BEGIN [A-Z ]+-----.+?-----END [A-Z ]+-----'
+    with: "[PEM_BLOCK_MASKED]"
+  - re: '(?i)(password|passwd|пароль)\s*[:=]\s*\S+'
+    with: "$1=[MASKED]"
